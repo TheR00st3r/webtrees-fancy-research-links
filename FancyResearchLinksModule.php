@@ -4,30 +4,45 @@ declare(strict_types=1);
 
 namespace JustCarmen\Webtrees\Module\FancyResearchLinks;
 
-use Fisharebest\Localization\Translation;
 use Fisharebest\Webtrees\Auth;
 use Fisharebest\Webtrees\FlashMessages;
 use Fisharebest\Webtrees\Gedcom;
 use Fisharebest\Webtrees\I18N;
+use Fisharebest\Webtrees\I18N\Translation;
 use Fisharebest\Webtrees\Individual;
 use Fisharebest\Webtrees\Module\AbstractModule;
 use Fisharebest\Webtrees\Module\ModuleConfigInterface;
 use Fisharebest\Webtrees\Module\ModuleConfigTrait;
 use Fisharebest\Webtrees\Module\ModuleCustomInterface;
+use Fisharebest\Webtrees\Module\ModuleCustomTrait;
 use Fisharebest\Webtrees\Module\ModuleSidebarInterface;
 use Fisharebest\Webtrees\Module\ModuleSidebarTrait;
+use Fisharebest\Webtrees\Validator;
 use Fisharebest\Webtrees\View;
-use Illuminate\Database\Capsule\Manager as DB;
-use Illuminate\Support\Collection;
-use JustCarmen\Webtrees\Helpers\Functions;
-use JustCarmen\Webtrees\Internationalization\MoreI18N;
-use JustCarmen\Webtrees\Service\CountryService;
-use JustCarmen\Webtrees\Traits\ModuleCustomTrait;
+use Locale;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use Throwable;
 
+use function array_filter;
+use function array_key_exists;
+use function array_keys;
+use function array_walk_recursive;
+use function basename;
+use function explode;
+use function fopen;
+use function glob;
+use function implode;
+use function in_array;
+use function is_file;
+use function redirect;
+use function strcasecmp;
 use function str_replace;
+use function strtr;
+use function uasort;
+use function uksort;
+use function view;
+
+use const ARRAY_FILTER_USE_KEY;
 
 class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInterface, ModuleConfigInterface, ModuleSidebarInterface
 {
@@ -38,7 +53,7 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
     /**
      * @var string
      */
-    public const CUSTOM_VERSION = '2.6.1';
+    public const CUSTOM_VERSION = '2.6.1-webtrees-2.3';
 
     /**
      * @var string
@@ -48,29 +63,36 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
     /**
      * @var string
      */
-    private const GITHUB_REPO = self::CUSTOM_AUTHOR . '/webtrees-fancy-research-links';
+    private const GITHUB_REPO = 'TheR00st3r/webtrees-fancy-research-links';
 
     /**
      * @var string
      */
-    public const CUSTOM_SUPPORT_URL = 'https://github.com/' . self::GITHUB_REPO . '/issues';
+    public const CUSTOM_SUPPORT_URL = 'https://github.com/' . self::GITHUB_REPO;
 
-    /**
-     * @var string
-     */
-    public const CUSTOM_LATEST_VERSION = 'https://api.github.com/repos/' . self::GITHUB_REPO . '/releases/latest';
 
-    /**
-     * @var Collection|null
-     */
-    private ?Collection $plugins = null;
+    // The codes of the research areas, and the codes that PHP uses for the names of countries.
+    private const array COUNTRIES = [
+        'AUS' => 'AU',
+        'BEL' => 'BE',
+        'BGR' => 'BG',
+        'CAN' => 'CA',
+        'DEU' => 'DE',
+        'DNK' => 'DK',
+        'FRA' => 'FR',
+        'GBR' => 'GB',
+        'IRL' => 'IE',
+        'ITA' => 'IT',
+        'NLD' => 'NL',
+        'NZL' => 'NZ',
+        'POL' => 'PL',
+        'RUS' => 'RU',
+        'UKR' => 'UA',
+        'USA' => 'US',
+    ];
 
-    /**
-     * Create a new module instance.
-     */
-    public function __construct()
-    {
-    }
+    /** @var array<string,FancyResearchLinksModule>|null */
+    private array|null $plugins = null;
 
     /**
      * How should this module be identified in the control panel, etc.?
@@ -102,14 +124,6 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
     {
         // Register a namespace for our views.
         View::registerNamespace($this->name(), $this->resourcesFolder() . 'views/');
-
-        // Changes in version 2.3.1 require to reset the expanded_area setting if neccessary
-        if (!array_key_exists($this->getPreference('expanded-area'), $this->getCountryList())) {
-            DB::table('module_setting')
-                ->where('module_name', '=', $this->name())
-                ->where('setting_name', '=', 'expanded-area')
-                ->delete();
-        }
     }
 
     /**
@@ -122,49 +136,46 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
         return __DIR__ . '/resources/';
     }
 
-    /**
-     * @return ResponseInterface
-     */
+    public function customModuleAuthorName(): string
+    {
+        return self::CUSTOM_AUTHOR;
+    }
+
+    public function customModuleVersion(): string
+    {
+        return self::CUSTOM_VERSION;
+    }
+
+    public function customModuleSupportUrl(): string
+    {
+        return self::CUSTOM_SUPPORT_URL;
+    }
+
     public function getAdminAction(): ResponseInterface
     {
         $this->layout = 'layouts/administration';
 
         return $this->viewResponse($this->name() . '::settings', [
-            'enabled_plugins'   => collect(explode(', ', $this->getPreference('enabled-plugins', $this->getPluginsByName()->join(', ')))),
-            'expanded_area'     => $this->getCountryList()[$this->getPreference('expanded-area', 'INT')],
-            'expand_sidebar'    => $this->getPreference('expand-sidebar'),
-            'plugins'           => $this->getPluginsByArea()->sortkeys(),
-            'target_blank'      => $this->getPreference('target-blank'),
-            'title'             => $this->title()
+            'areas'           => $this->pluginsByArea(),
+            'enabled_plugins' => $this->enabledPlugins(),
+            'expand_sidebar'  => (bool) $this->getPreference('expand-sidebar'),
+            'expanded_area'   => $this->expandedArea(),
+            'module'          => $this,
+            'target_blank'    => (bool) $this->getPreference('target-blank', '1'),
+            'title'           => $this->title(),
         ]);
     }
 
-    /**
-     * Save the user preference.
-     *
-     * @param ServerRequestInterface $request
-     *
-     * @return ResponseInterface
-     */
     public function postAdminAction(ServerRequestInterface $request): ResponseInterface
     {
-        $params = (array) $request->getParsedBody();
+        $params = Validator::parsedBody($request);
 
-        if (isset($params['enabled-plugins'])) {
-            $enabled_plugins = (string) implode(', ', array_keys($params['enabled-plugins']));
-        } else {
-            $enabled_plugins = (string) $this->getPluginsByName()->join(', ');
-        }
+        $this->setPreference('enabled-plugins', implode(', ', $params->list('enabled-plugins')) ?: 'none');
+        $this->setPreference('expanded-area', $params->isInArray(array_keys($this->pluginsByArea()))->string('expanded-area'));
+        $this->setPreference('expand-sidebar', (string) (int) $params->boolean('expand-sidebar', false));
+        $this->setPreference('target-blank', (string) (int) $params->boolean('target-blank', false));
 
-        if ($params['save'] === '1') {
-            $this->setPreference('enabled-plugins', $enabled_plugins);
-            $this->setPreference('expanded-area', array_search($params['expanded-area'], $this->getCountryList()) ?? 'INT');
-            $this->setPreference('expand-sidebar', $params['expand-sidebar'] ?? '0');
-            $this->setPreference('target-blank', $params['target-blank'] ?? '0');
-
-            $message = MoreI18N::xlate('The preferences for the module “%s” have been updated.', $this->title());
-            FlashMessages::addMessage($message, 'success');
-        }
+        FlashMessages::addMessage(I18N::translate('The preferences for the module “%s” have been updated.', $this->title()), 'success');
 
         return redirect($this->getConfigLink());
     }
@@ -213,18 +224,23 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
      */
     public function getSidebarContent(Individual $individual): string
     {
-        $expand_sidebar     = (bool) $this->getPreference('expand-sidebar') && Auth::isEditor($individual->tree());
-        $enabled_plugins    = collect(explode(', ', $this->getPreference('enabled-plugins', $this->getPluginsByName()->join(', '))));
-        $expanded_area      = $this->getCountryList()[$this->getPreference('expanded-area', 'INT')];
+        $enabled = $this->enabledPlugins();
+        $areas   = [];
+
+        foreach ($this->pluginsByArea() as $area => $plugins) {
+            $plugins = array_filter($plugins, static fn (string $name): bool => in_array($name, $enabled, true), ARRAY_FILTER_USE_KEY);
+
+            if ($plugins !== []) {
+                $areas[$area] = $plugins;
+            }
+        }
 
         return view($this->name() . '::sidebar', [
-            'attributes'        => $this->getAttributes($individual),
-            'enabled_plugins'   => $enabled_plugins,
-            'expanded_area'     => $expanded_area,
-            'expand_sidebar'    => $expand_sidebar,
-            'plugins'           => $this->getPluginsByArea(),
-            'target_blank'      => $this->getPreference('target-blank'),
-            'tree'              => $individual->tree(),
+            'areas'          => $areas,
+            'attributes'     => $this->getAttributes($individual),
+            'expand_sidebar' => (bool) $this->getPreference('expand-sidebar') && Auth::isEditor($individual->tree()),
+            'module'         => $this,
+            'target_blank'   => (bool) $this->getPreference('target-blank', '1'),
         ]);
     }
 
@@ -237,103 +253,107 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
      */
     public function customTranslations(string $language): array
     {
-        $lang_dir   = $this->resourcesFolder() . 'lang/';
-        $file       = $lang_dir . $language . '.mo';
-        if (file_exists($file)) {
-            return (new Translation($file))->asArray();
-        } else {
-            return [];
+        foreach ([$language, explode('-', $language)[0]] as $name) {
+            $file = $this->resourcesFolder() . 'lang/' . basename($name) . '.po';
+
+            if (is_file($file)) {
+                return Translation::fromPoStream(fopen($file, 'rb'))->toArray();
+            }
         }
+
+        return [];
     }
 
     /**
-     * Collect all plugins from the plugins folder
+     * All links, sorted by their labels.
      *
-     * @return Collection
+     * @return array<string,FancyResearchLinksModule>
      */
-    private function getPlugins(): Collection
+    private function getPlugins(): array
     {
-        if ($this->plugins !== null) {
-            return $this->plugins;
+        if ($this->plugins === null) {
+            $this->plugins = [];
+
+            foreach ([...glob(__DIR__ . '/plugins/*Plugin.php'), ...glob(__DIR__ . '/plugins/MyPlugins/*Plugin.php')] as $filename) {
+                $class  = __NAMESPACE__ . '\\Plugin\\' . basename($filename, '.php');
+                $plugin = new $class();
+
+                $this->plugins[$plugin->pluginName()] = $plugin;
+            }
+
+            uasort($this->plugins, static fn (FancyResearchLinksModule $x, FancyResearchLinksModule $y): int => strcasecmp($x->pluginLabel(), $y->pluginLabel()));
         }
-
-       $filenames = array_merge( glob(__DIR__ . DIRECTORY_SEPARATOR . 'plugins' . DIRECTORY_SEPARATOR . '*Plugin.php'),
-                                  glob(__DIR__ . DIRECTORY_SEPARATOR . 'plugins' . DIRECTORY_SEPARATOR . 'MyPlugins' . DIRECTORY_SEPARATOR . '*Plugin.php'));
-
-        $collection = Collection::make($filenames)
-            ->map(static function (string $filename) {
-                $path_parts = pathinfo($filename);
-                try {
-                    $plugin = Functions::getClass(__NAMESPACE__ . '\Plugin\\' . $path_parts['filename']);
-                    return $plugin;
-                } catch (Throwable $ex) {
-                    FlashMessages::addMessage(I18N::translate('There was an error loading the plugin ' . $path_parts['filename'] . '.') . '<br>' . e($ex->getMessage()), 'danger');
-                    throw $ex;
-                }
-            });
-
-        // We need to sort the collection by plugin label
-        $plugins = $collection->mapToGroups(function ($plugin) {
-            return [$plugin->pluginLabel() => $plugin];
-        });
-
-        // We only need the values of the sorted collection in a flattened way
-        $this->plugins = $plugins->sortkeys()->values()->flatten();
 
         return $this->plugins;
     }
 
     /**
-     * Group plugins by Area
+     * The expanded area is first.
      *
-     * @return Collection
+     * @return array<string,array<string,FancyResearchLinksModule>>
      */
-    private function getPluginsByArea(): Collection
+    private function pluginsByArea(): array
     {
-        $plugins = $this->getPlugins();
+        $areas = [];
 
-        $collection = $plugins->mapToGroups(function ($plugin) {
-            $area = $plugin->researchArea();
-            $area_fullname = $this->getCountryList()[$area];
-            return [$area_fullname => $plugin];
-        });
+        foreach ($this->getPlugins() as $name => $plugin) {
+            $areas[$plugin->researchArea()][$name] = $plugin;
+        }
 
-        // The first group should be the expanded area. Remove the group from the collection
-        $expanded_area  = $this->getCountryList()[$this->getPreference('expanded-area', 'INT')];
-        $pluginlist = $collection->filter()->except($expanded_area);
+        uksort($areas, fn (string $x, string $y): int => strcasecmp($this->areaName($x), $this->areaName($y)));
 
-        // return the localized sorted list with the expanded area on top
-        return $pluginlist->sortkeys()->prepend($collection->get($expanded_area), $expanded_area);
+        $expanded = $this->expandedArea();
+
+        return array_key_exists($expanded, $areas) ? [$expanded => $areas[$expanded]] + $areas : $areas;
     }
 
     /**
-     * Get a list of plugins by their plugin name
+     * Until the administrator chooses something else, show international links, and those for the language of the user.
      *
-     * @return Collection
+     * @return array<string>
      */
-    private function getPluginsByName(): Collection
+    private function enabledPlugins(): array
     {
-        $plugins = $this->getPlugins();
+        $enabled = $this->getPreference('enabled-plugins');
 
-        $pluginlist = $plugins->map(function ($plugin) {
-            return $plugin->pluginName();
-        });
+        if ($enabled !== '') {
+            return explode(', ', $enabled);
+        }
 
-        return $pluginlist;
+        $areas = ['INT', $this->languageArea()];
+
+        return array_keys(array_filter($this->getPlugins(), static fn (FancyResearchLinksModule $plugin): bool => in_array($plugin->researchArea(), $areas, true)));
     }
 
-    /**
-     * Get a list of all countries
-     *
-     * @return array
-     */
-    private function getCountryList(): array
+    private function expandedArea(): string
     {
-        // Add our 'International' area to the list of countries
-        $countries = Functions::getClass(CountryService::class)->getAllCountries();
-        $countries['INT'] = I18N::translate('International');
+        return $this->getPreference('expanded-area', $this->languageArea());
+    }
 
-        return $countries;
+    private function languageArea(): string
+    {
+        return match (explode('-', I18N::languageTag())[0]) {
+            'bg'    => 'BGR',
+            'da'    => 'DNK',
+            'de'    => 'DEU',
+            'fr'    => 'FRA',
+            'it'    => 'ITA',
+            'nl'    => 'NLD',
+            'pl'    => 'POL',
+            'ru'    => 'RUS',
+            'uk'    => 'UKR',
+            default => 'INT',
+        };
+    }
+
+    public function areaName(string $area): string
+    {
+        return match (true) {
+            $area === 'INT'                             => I18N::translate('International'),
+            $area === 'NIR'                             => 'Northern Ireland',
+            array_key_exists($area, self::COUNTRIES)    => Locale::getDisplayRegion('-' . self::COUNTRIES[$area], I18N::languageTag()),
+            default                                     => $area,
+        };
     }
 
     /**
@@ -347,6 +367,11 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
     {
         $all_names  = $individual->getAllNames();
         $name       = $all_names[0];
+
+        // Some names do not have a prefix or slashes.
+        $name['surname'] = $name['surname'] ?: $name['surn'];
+        // Lists of names, such as “Elizabeth, Alexandra”
+        $name['givn'] = str_replace(',', '', $name['givn']);
 
         // add some custom name attributes
         $name['first']  = explode(" ", $name['givn'])[0];
@@ -364,7 +389,7 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
             }
         }
 
-        $gender = $individual->sex();
+        $gender = $individual->sex()->value;
 
         // support all birth (birt, chr, bapm) and death events (deat, buri, crem)
         $gedcom_events = array_merge(Gedcom::BIRTH_EVENTS, Gedcom::DEATH_EVENTS);
@@ -395,12 +420,12 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
                 foreach ($edates as $edate) {
                     $dateTmp = $edate->minimumDate();
                     // Set Gregorian calendar as default.
-                    $year[$event] = $dateTmp->convertToCalendar("gregorian")->format('%Y');
-                    $year[$event . "_julian"] = $dateTmp->convertToCalendar("julian")->format('%Y');
-                    $year[$event . "_jewish"] = $dateTmp->convertToCalendar("jewish")->format('%Y');
-                    $year[$event . "_french"] = $dateTmp->convertToCalendar("french")->format('%Y');
-                    $year[$event . "_hijri"] = $dateTmp->convertToCalendar("hijri")->format('%Y');
-                    $year[$event . "_jalali"] = $dateTmp->convertToCalendar("jalali")->format('%Y');
+                    $year[$event] = $dateTmp->convertToCalendar("gregorian")->year() ?: '';
+                    $year[$event . "_julian"] = $dateTmp->convertToCalendar("julian")->year() ?: '';
+                    $year[$event . "_jewish"] = $dateTmp->convertToCalendar("jewish")->year() ?: '';
+                    $year[$event . "_french"] = $dateTmp->convertToCalendar("french")->year() ?: '';
+                    $year[$event . "_hijri"] = $dateTmp->convertToCalendar("hijri")->year() ?: '';
+                    $year[$event . "_jalali"] = $dateTmp->convertToCalendar("jalali")->year() ?: '';
                 }
             }
 
@@ -409,7 +434,7 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
             if ($eplaces !== []) {
                 foreach ($eplaces as $eplace) {
                     $place[$event] = strip_tags($eplace->placeName());
-                    $country[$event] = strip_tags($eplace->lastParts(1)->first());
+                    $country[$event] = strip_tags((string) $eplace->lastParts(1)->first());
                 }
             }
         }
@@ -422,6 +447,11 @@ class FancyResearchLinksModule extends AbstractModule implements ModuleCustomInt
             'SEX'       => $gender
         );
 
+        // These characters have a special meaning in a URL.
+        array_walk_recursive($attributes, static function (&$value): void {
+            $value = strtr((string) $value, ['&' => ' ', '#' => ' ', '?' => ' ', '+' => ' ', '%' => ' ']);
+        });
+
         return $attributes;
     }
-};
+}

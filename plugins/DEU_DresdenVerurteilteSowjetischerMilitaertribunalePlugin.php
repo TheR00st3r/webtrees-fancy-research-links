@@ -28,6 +28,6 @@ class DEU_DresdenVerurteilteSowjetischerMilitaertribunalePlugin extends FancyRes
     {
         $name = $attributes['NAME'];
 
-		return 'https://www.stsg.de/cms/dokstelle/auskuenfte/verurteilte-sowjetischer-militaertribunale-smt/todesurteile-sowjetischer?suchwort=' . $name['givn'] . '&beginn=Name+beginnt+mit';
+		return 'https://www.stsg.de/cms/dokstelle/auskuenfte/verurteilte-sowjetischer-militaertribunale-smt/todesurteile-sowjetischer?suchwort=' . $name['surname'] . '&beginn=Name+beginnt+mit';
     }
 }

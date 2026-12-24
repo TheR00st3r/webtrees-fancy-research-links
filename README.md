@@ -1,6 +1,12 @@
 Fancy Research Links for webtrees
 =================================
 
+> **This is a fork for webtrees 2.3** (the development version). Use the [original module by JustCarmen](https://github.com/JustCarmen/webtrees-fancy-research-links) for webtrees 2.1 and 2.2.
+>
+> Changes: it works with webtrees 2.3 and needs no other packages, so copy or clone it to the folder `modules_v4`. By default, it shows
+> the links for the country of the user's language and the international links, in a new tab. It has the casualty lists of the First World War
+> (Verlustlisten), and not the search at ahnenforschung.net, which no longer exists.
+
 [![Latest Release](https://img.shields.io/github/release/JustCarmen/webtrees-fancy-research-links.svg)][1]
 [![webtrees major version](https://img.shields.io/badge/webtrees-v2.2.x-green)][2]
 [![Downloads](https://img.shields.io/github/downloads/JustCarmen/webtrees-fancy-research-links/total.svg)]()

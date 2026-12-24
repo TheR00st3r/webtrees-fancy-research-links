@@ -8,18 +8,17 @@
 		"genealogy",
 		"webtrees-module"
 	],
-    "require": {
-		"php": ">=7.4",
-		"justcarmen/jc-common-code": "^1.0",
-    	"magicsunday/webtrees-module-installer-plugin": "^2.1"
+	"require": {
+		"php": ">=8.3",
+		"magicsunday/webtrees-module-installer-plugin": "^2.1"
 	},
-    "config": {
-        "prepend-autoloader": false,
+	"config": {
+		"prepend-autoloader": false,
 		"allow-plugins": {
 			"magicsunday/webtrees-module-installer-plugin": true
 		}
-    },
-    "conflict": {
-        "fisharebest/webtrees": "<2.1"
-    }
+	},
+	"conflict": {
+		"fisharebest/webtrees": "<2.3"
+	}
 }
